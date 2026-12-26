@@ -15,6 +15,26 @@ from .conftest import INPUTS_DIR
 
 
 class TestRead:
+    @pytest.mark.parametrize("ending", ["", "\n", "\n# no observations\n"])
+    def test_read_table_without_data_rows(self, tmp_path, ending):
+        path = tmp_path / "empty.tfs"
+        path.write_text('@ TYPE %s "TWISS"\n* NAME S\n$ %s %le' + ending)
+
+        frame = read_tfs(path)
+
+        assert frame.shape == (0, 2)
+        assert list(frame.columns) == ["NAME", "S"]
+        assert pdtypes.is_float_dtype(frame["S"])
+        assert frame.headers == {"TYPE": "TWISS"}
+
+    def test_read_empty_file(self, tmp_path):
+        path = tmp_path / "empty.tfs"
+        path.touch()
+
+        assert read_headers(path) == {}
+        with pytest.raises(AbsentColumnNameError):
+            read_tfs(path)
+
     def test_tfs_read_pathlib_input(self, _tfs_filex: pathlib.Path):
         test_file = read_tfs(_tfs_filex, index="NAME")
         assert len(test_file.headers) > 0

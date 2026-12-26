@@ -316,15 +316,16 @@ def _read_metadata(tfs_file_path: pathlib.Path | str) -> _TfsMetaData:
     tfs_file_path = pathlib.Path(tfs_file_path)
     column_names = column_types = None
     headers = {}
+    non_data_lines = 0
 
     # Note: the helper contextmanager handles compression for us
     # and provides and handle to iterate through, line by line
     with _metadata_handle(tfs_file_path) as file_reader:
-        for line_number, line in enumerate(file_reader):
-            if not (stripped_line := line.strip()):
-                continue  # empty line
-            line_components = shlex.split(stripped_line)
-            if line_components[0] == HEADER:
+        for line in file_reader:
+            line_components = shlex.split(line.strip())
+            if not line_components or line_components[0] == COMMENTS:
+                pass
+            elif line_components[0] == HEADER:
                 name, value = _parse_header_line(line_components[1:])
                 headers[name] = value
             elif line_components[0] == NAMES:
@@ -333,14 +334,13 @@ def _read_metadata(tfs_file_path: pathlib.Path | str) -> _TfsMetaData:
             elif line_components[0] == TYPES:
                 LOGGER.debug("Parsing column types.")
                 column_types = _compute_column_types(line_components[1:])
-            elif line_components[0] == COMMENTS:
-                continue
-            else:  # After all previous cases should only be data lines. If not, file is fucked.
-                break  # Break to not go over all lines, saves a lot of time on big files
+            else:
+                break  # Leave the first data row for the pandas reader.
+            non_data_lines += 1
 
     return _TfsMetaData(
         headers=headers,
-        non_data_lines=line_number,  # skip these lines
+        non_data_lines=non_data_lines,
         column_names=column_names,
         column_types=column_types,
     )
