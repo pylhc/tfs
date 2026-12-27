@@ -9,9 +9,11 @@ from __future__ import annotations  # for delayed type annotations
 
 import logging
 import pathlib
+import re
 import shlex
 from contextlib import contextmanager
 from dataclasses import dataclass
+from io import TextIOBase
 from types import NoneType
 from typing import TYPE_CHECKING
 
@@ -183,20 +185,18 @@ def read_tfs(
     # API for the loading or our custom converters for the complex columns.
     LOGGER.debug("Parsing data part of the file")
 
-    # DO NOT use `comment=COMMENTS` in this call: if the '#' symbol is in an element (a
-    # string header or some value in the dataframe) then the entire parsing will crash
-    data_frame: DataFrame = pd.read_csv(
-        tfs_file_path,
-        sep=r"\s+",  # understands ' ' as delimiter | replaced deprecated 'delim_whitespace' in tfs-pandas 3.8.0
-        names=metadata.column_names,  # column names we have determined, avoids using first read row for columns
-        dtype=dtypes_dict,  # assign types at read-time to avoid conversions later
-        engine="c",  # faster, and we do not need the features of the python engine
-        converters=converters,  # more involved dtype conversion, e.g. for complex columns
-        skiprows=metadata.non_data_lines,  # no need to read these lines again
-        na_values=_NA_VALUES,  # includes MAD-NG's 'nil' which we cast to NaN in the data
-        keep_default_na=False,  # we provided the list ourselves so it does not include ""
-        quotechar='"',  # elements surrounded by " are one entry -> correct parsing of strings with spaces
-    )
+    with _metadata_handle(tfs_file_path) as file_reader:
+        data_frame: DataFrame = pd.read_csv(
+            _DataReader(file_reader, metadata.non_data_lines),
+            sep=r"\s+",
+            names=metadata.column_names,
+            dtype=dtypes_dict,  # assign types at read-time to avoid conversions later
+            engine="c",  # faster, and we do not need the features of the python engine
+            converters=converters,  # more involved dtype conversion, e.g. for complex columns
+            na_values=_NA_VALUES,  # includes MAD-NG's 'nil' which we cast to NaN in the data
+            keep_default_na=False,  # we provided the list ourselves so it does not include ""
+            quotechar='"',  # elements surrounded by " are one entry -> correct parsing of strings with spaces
+        )
 
     LOGGER.debug("Converting to TfsDataFrame")
     tfs_data_frame = TfsDataFrame(data_frame, headers=metadata.headers)
@@ -269,6 +269,31 @@ class _TfsMetaData:
     column_types: np.ndarray
 
 
+class _DataReader(TextIOBase):
+    """Skip physical metadata lines and indent the first data value by one space."""
+
+    def __init__(self, source: TextIOWrapper, non_data_lines: int):
+        super().__init__()
+        # A quote in a comment can open a multiline field even when pandas skips the row.
+        for _ in range(non_data_lines):
+            source.readline()
+        self._source = source
+        self._first = True
+
+    def readable(self) -> bool:
+        return not self.closed
+
+    def read(self, size: int | None = -1) -> str:
+        if self.closed:
+            raise ValueError("I/O operation on closed file.")
+        if not self._first or size == 0:
+            return self._source.read(size)
+        # Leading space is a delimiter and keeps pandas from stripping a literal U+FEFF as a BOM.
+        chunk = self._source.read(size - 1 if size is not None and size > 0 else -1)
+        self._first = False
+        return " " + chunk
+
+
 @contextmanager
 def _metadata_handle(file_path: pathlib.Path | str) -> TextIOWrapper:  # type: ignore
     """
@@ -316,13 +341,21 @@ def _read_metadata(tfs_file_path: pathlib.Path | str) -> _TfsMetaData:
     tfs_file_path = pathlib.Path(tfs_file_path)
     column_names = column_types = None
     headers = {}
+    non_data_lines = 0
 
     # Note: the helper contextmanager handles compression for us
     # and provides and handle to iterate through, line by line
     with _metadata_handle(tfs_file_path) as file_reader:
-        for line_number, line in enumerate(file_reader):
-            if not (stripped_line := line.strip()):
-                continue  # empty line
+        for line in file_reader:
+            # Match shlex's whitespace before it removes quotes and backslashes.
+            stripped_line = line.strip()
+            marker = re.split(r"[ \t\r\n]", stripped_line, maxsplit=1)[0]
+            if marker and marker not in (HEADER, NAMES, TYPES, COMMENTS):
+                break
+            non_data_lines += 1
+            if not marker or marker == COMMENTS:
+                continue
+
             line_components = shlex.split(stripped_line)
             if line_components[0] == HEADER:
                 name, value = _parse_header_line(line_components[1:])
@@ -333,14 +366,10 @@ def _read_metadata(tfs_file_path: pathlib.Path | str) -> _TfsMetaData:
             elif line_components[0] == TYPES:
                 LOGGER.debug("Parsing column types.")
                 column_types = _compute_column_types(line_components[1:])
-            elif line_components[0] == COMMENTS:
-                continue
-            else:  # After all previous cases should only be data lines. If not, file is fucked.
-                break  # Break to not go over all lines, saves a lot of time on big files
 
     return _TfsMetaData(
         headers=headers,
-        non_data_lines=line_number,  # skip these lines
+        non_data_lines=non_data_lines,
         column_names=column_names,
         column_types=column_types,
     )
