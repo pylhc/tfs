@@ -27,6 +27,48 @@ class TestRead:
         assert pdtypes.is_float_dtype(frame["S"])
         assert frame.headers == {"TYPE": "TWISS"}
 
+    @pytest.mark.parametrize(
+        ("field", "expected"),
+        [
+            ('"#"', "#"),
+            ('"@"', "@"),
+            ('"*"', "*"),
+            ('"$"', "$"),
+            ("'#'", "'#'"),
+            (r"\#", r"\#"),
+            ("#BEAM", "#BEAM"),
+            ("@\xa0X", "@\xa0X"),
+            ("#\vX", "#\vX"),
+        ],
+    )
+    def test_read_first_value_resembling_metadata(self, tmp_path, field, expected):
+        path = tmp_path / "marker.tfs"
+        path.write_text(f"* NAME S\n$ %s %le\n  # a comment\n  {field} 1.25\n", encoding="utf-8")
+
+        frame = read_tfs(path)
+
+        assert frame["NAME"].tolist() == [expected]
+        assert frame["S"].tolist() == [1.25]
+
+    def test_read_comment_with_unmatched_quote(self, tmp_path):
+        path = tmp_path / "comment.tfs"
+        path.write_text('* NAME S\n$ %s %le\n# "broken\nQ#1 1.25\nQ2 2.5\n')
+
+        frame = read_tfs(path)
+
+        assert frame["NAME"].tolist() == ["Q#1", "Q2"]
+        assert frame["S"].tolist() == [1.25, 2.5]
+
+    @pytest.mark.parametrize("comment", ['# "closed"', '# "broken'])
+    def test_read_literal_bom_in_first_value(self, tmp_path, comment):
+        path = tmp_path / "literal.tfs"
+        path.write_text(f"* NAME S\n$ %s %le\n{comment}\n\ufeffQ1 1.25\nQ2 2.5\n", encoding="utf-8")
+
+        frame = read_tfs(path)
+
+        assert frame["NAME"].tolist() == ["\ufeffQ1", "Q2"]
+        assert frame["S"].tolist() == [1.25, 2.5]
+
     def test_read_empty_file(self, tmp_path):
         path = tmp_path / "empty.tfs"
         path.touch()
