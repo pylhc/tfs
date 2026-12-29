@@ -1,5 +1,6 @@
 import pathlib
 
+import numpy as np
 import pytest
 from pandas.api import types as pdtypes
 from pandas.testing import assert_frame_equal
@@ -195,6 +196,36 @@ class TestRead:
 
         assert "complex" in df.columns
         assert pdtypes.is_complex_dtype(df["complex"].dtype)
+
+    def test_read_write_nil_in_complex_columns(self, tmp_path):
+        path = tmp_path / "amplitudes.tfs"
+        path.write_text(
+            "@ REFERENCE %lz 1+2i\n@ OFFSET %n nil\n"
+            "* NAME AMP PHASE\n$ %s %lz %lz\n"
+            "BPM.1 1-2i nil\nBPM.2 nil nil\nBPM.3 3I nil\n"
+        )
+
+        frame = read_tfs(path, validate="madng")
+
+        assert frame.headers == {"REFERENCE": 1 + 2j, "OFFSET": None}
+        assert frame["AMP"].dtype == frame["PHASE"].dtype == np.complex128
+        assert frame["AMP"].isna().tolist() == [False, True, False]
+        assert frame["PHASE"].isna().all()
+        assert frame.loc[0, "AMP"] == 1 - 2j
+        assert frame.loc[2, "AMP"] == 3j
+        assert np.isnan(frame.loc[1, "AMP"].real)
+        assert np.isnan(frame.loc[1, "AMP"].imag)
+
+        output = tmp_path / "roundtrip.tfs"
+        write_tfs(output, frame, validate="madng")
+        assert_tfs_frame_equal(read_tfs(output), frame)
+
+    def test_read_invalid_complex_value(self, tmp_path):
+        path = tmp_path / "invalid.tfs"
+        path.write_text("* AMP\n$ %lz\n1+2i\nnilpotent\n")
+
+        with pytest.raises(ValueError):
+            read_tfs(path)
 
     def test_tfs_read_write_read_with_complex(self, _tfs_complex_file, tmp_path):
         original = read_tfs(_tfs_complex_file)

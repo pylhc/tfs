@@ -173,7 +173,7 @@ def read_tfs(
         LOGGER.debug("Complex columns detected, adding converter.")
         for colname, dtype in zip(metadata.column_names, metadata.column_types, strict=False):
             if dtype is np.complex128:
-                converters[colname] = _parse_complex
+                converters[colname] = _parse_complex_column
                 del dtypes_dict[colname]
 
     # By this point we have built the following two dictionaries:
@@ -462,6 +462,14 @@ def _is_madx_string_col_identifier(type_str: str) -> bool:
         return False
     else:
         return True
+
+
+def _parse_complex_column(value: str) -> np.complex128:
+    """Pandas passes raw fields to converters, bypassing its usual missing-value handling."""
+    if value == "nil":
+        # Neither component of a missing measurement is known.
+        return np.complex128("nan+nanj")
+    return _parse_complex(value)
 
 
 def _parse_complex(complex_string: str) -> np.complex128:
